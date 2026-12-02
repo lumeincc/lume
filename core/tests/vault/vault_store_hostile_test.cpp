@@ -14,6 +14,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <ios>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -33,6 +35,7 @@ using test::Place;
 
 constexpr std::size_t page_size = 4096;
 constexpr std::size_t sector_size = 512;
+constexpr std::size_t write_version_offset = 18;
 constexpr std::size_t checksum_stride = 200;
 constexpr std::size_t application_id_offset = 68;
 constexpr std::uint32_t checksum_seed = 0x01020304;
@@ -402,6 +405,43 @@ TEST_P(VaultStoreHostile, TreatsAnEmptyFileAsNoVaultAndRandomBytesAsDamage)
         EXPECT_EQ(opening(place), Error::integrity) << size;
         EXPECT_EQ(creating(place), Error::integrity) << size;
     }
+}
+
+TEST_P(VaultStoreHostile, CallsAVaultInANewerWriteFormatDamage)
+{
+    const Place place(GetParam());
+    static_cast<void>(test::created(place, Material::keystore(), {}));
+    const auto file = place.read();
+    if (!file) {
+        FAIL() << "the vault file is missing";
+    }
+    for (const std::uint8_t version : {std::uint8_t{3}, std::uint8_t{255}}) {
+        auto edited = *file;
+        edited.at(write_version_offset) = version;
+        place.write("", edited);
+        EXPECT_EQ(opening(place), Error::integrity) << static_cast<int>(version);
+        EXPECT_EQ(creating(place), Error::vault_exists) << static_cast<int>(version);
+    }
+    place.write("", *file);
+    EXPECT_TRUE(Store::open_existing(place.path(), place.vfs()).has_value());
+}
+
+TEST(VaultStoreHostileFiles, CallsAVaultTheSystemWillNotLetItWriteStorage)
+{
+    const Place place(Backing::os);
+    static_cast<void>(test::created(place, Material::keystore(), {}));
+    const std::filesystem::path path(place.path());
+    constexpr auto writes = std::filesystem::perms::owner_write | std::filesystem::perms::group_write | std::filesystem::perms::others_write;
+    std::filesystem::permissions(path, writes, std::filesystem::perm_options::remove);
+    const bool refused = !std::ofstream(path, std::ios::binary | std::ios::app).is_open();
+    if (refused) {
+        EXPECT_EQ(opening(place), Error::storage);
+    }
+    std::filesystem::permissions(path, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
+    if (!refused) {
+        GTEST_SKIP() << "this process can write a file whose write permissions were removed";
+    }
+    EXPECT_TRUE(Store::open_existing(place.path(), place.vfs()).has_value());
 }
 
 TEST(VaultStoreHostileFiles, RefusesADirectoryWhereTheVaultBelongs)

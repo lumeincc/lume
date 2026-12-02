@@ -32,10 +32,13 @@ add_library(lume_core STATIC
     src/safety/safety_number.cpp
     src/seal/padding.cpp
     src/seal/seal.cpp
+    src/vault/checked_hardware.cpp
+    src/vault/classify.cpp
     src/vault/index.cpp
     src/vault/keys.cpp
     src/vault/records.cpp
     src/vault/store.cpp
+    src/vault/vault.cpp
     src/wire/codec.cpp
     src/wire/structures.cpp
 )

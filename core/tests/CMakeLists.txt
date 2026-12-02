@@ -7,10 +7,13 @@ find_package(rapidcheck CONFIG REQUIRED)
 
 add_executable(lume_core_tests
     support/curve.cpp
+    support/fake_hardware.cpp
+    support/fake_hardware_test.cpp
     support/hex.cpp
     support/hex_test.cpp
     support/memory_vfs.cpp
     support/store_fixture.cpp
+    support/vault_fixture.cpp
     support/vectors.cpp
     card/card_test.cpp
     crypto/aead_test.cpp
@@ -35,10 +38,19 @@ add_executable(lume_core_tests
     safety/safety_number_test.cpp
     seal/padding_test.cpp
     seal/seal_test.cpp
+    vault/checked_hardware_test.cpp
+    vault/classify_test.cpp
     vault/index_test.cpp
     vault/store_test.cpp
+    vault/vault_bench.cpp
+    vault/vault_change_test.cpp
+    vault/vault_crash_test.cpp
+    vault/vault_flows_test.cpp
+    vault/vault_property_test.cpp
+    vault/vault_records_test.cpp
     vault/vault_secure_delete_test.cpp
     vault/vault_store_hostile_test.cpp
+    vault/vault_tamper_test.cpp
     vault/vault_test.cpp
     wire/codec_test.cpp
     wire/structures_test.cpp
@@ -73,7 +85,7 @@ set(LUME_PROPERTY_RUNS 500 CACHE STRING "Cases each property test checks")
 set(LUME_FINGERPRINT_PROPERTY_RUNS 100 CACHE STRING "Cases each property over the 5200-round fingerprint checks")
 gtest_discover_tests(lume_core_tests
     DISCOVERY_TIMEOUT 120
-    DISCOVERY_EXTRA_ARGS --gtest_filter=-SafetyNumberProperties.*
+    DISCOVERY_EXTRA_ARGS --gtest_filter=-SafetyNumberProperties.*:*VaultCrash*:VaultBench.*
     PROPERTIES ENVIRONMENT "RC_PARAMS=max_success=${LUME_PROPERTY_RUNS}"
 )
 gtest_discover_tests(lume_core_tests
@@ -81,3 +93,12 @@ gtest_discover_tests(lume_core_tests
     DISCOVERY_EXTRA_ARGS --gtest_filter=SafetyNumberProperties.*
     PROPERTIES ENVIRONMENT "RC_PARAMS=max_success=${LUME_FINGERPRINT_PROPERTY_RUNS}"
 )
+gtest_discover_tests(lume_core_tests
+    DISCOVERY_TIMEOUT 120
+    DISCOVERY_EXTRA_ARGS --gtest_filter=*VaultCrash*
+    PROPERTIES LABELS vault-crash
+)
+if(LUME_VAULT_BENCH)
+    add_test(NAME VaultBench COMMAND lume_core_tests --gtest_also_run_disabled_tests --gtest_filter=VaultBench.*)
+    set_tests_properties(VaultBench PROPERTIES LABELS bench TIMEOUT 3600)
+endif()

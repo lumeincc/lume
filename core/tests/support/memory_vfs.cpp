@@ -47,6 +47,7 @@ struct State {
     std::uint64_t slept = 0;
     std::vector<MemoryDeletion> deletions;
     MemoryFaults faults;
+    MemoryObserver observer;
 };
 
 State& state()
@@ -118,6 +119,28 @@ bool blocked(int level, int others) noexcept
     return others >= SQLITE_LOCK_SHARED;
 }
 
+MemoryFiles copy_of(const State& shared)
+{
+    MemoryFiles copy;
+    for (const auto& [path, file] : shared.files) {
+        copy.emplace(path, MemoryFile{.current = file->current, .durable = file->durable});
+    }
+    return copy;
+}
+
+void count(State& shared)
+{
+    if (shared.observer) {
+        shared.observer(copy_of(shared));
+    }
+    ++shared.operations;
+}
+
+bool writes_fail(const State& shared) noexcept
+{
+    return shared.faults.write != 0 && shared.operations > shared.faults.after;
+}
+
 int close_file(sqlite3_file* file) noexcept
 {
     return shielded(SQLITE_IOERR_CLOSE, [file] {
@@ -171,8 +194,8 @@ int write_file(sqlite3_file* file, const void* buffer, int amount, sqlite3_int64
         if (handle == nullptr || amount < 0 || offset < 0) {
             return SQLITE_IOERR_WRITE;
         }
-        ++shared.operations;
-        if (shared.faults.write != 0) {
+        count(shared);
+        if (writes_fail(shared)) {
             return shared.faults.write;
         }
         const std::span source(static_cast<const std::uint8_t*>(buffer), static_cast<std::size_t>(amount));
@@ -195,8 +218,8 @@ int truncate_file(sqlite3_file* file, sqlite3_int64 size) noexcept
         if (handle == nullptr || size < 0) {
             return SQLITE_IOERR_TRUNCATE;
         }
-        ++shared.operations;
-        if (shared.faults.write != 0) {
+        count(shared);
+        if (writes_fail(shared)) {
             return shared.faults.write;
         }
         handle->file->current.resize(static_cast<std::size_t>(size));
@@ -213,8 +236,8 @@ int sync_file(sqlite3_file* file, [[maybe_unused]] int flags) noexcept
         if (handle == nullptr) {
             return SQLITE_IOERR_FSYNC;
         }
-        ++shared.operations;
-        if (shared.faults.write != 0) {
+        count(shared);
+        if (writes_fail(shared)) {
             return shared.faults.write;
         }
         handle->file->durable = handle->file->current;
@@ -371,9 +394,9 @@ int delete_file([[maybe_unused]] sqlite3_vfs* vfs, const char* name, int sync_di
     return shielded(SQLITE_IOERR_DELETE, [name, sync_directory] {
         auto& shared = state();
         const Guard guard(shared);
-        ++shared.operations;
+        count(shared);
         shared.deletions.push_back(MemoryDeletion{.name = name, .synced = sync_directory != 0});
-        if (shared.faults.write != 0) {
+        if (writes_fail(shared)) {
             return shared.faults.write;
         }
         const auto found = shared.files.find(std::string_view(name));
@@ -409,9 +432,15 @@ int full_pathname([[maybe_unused]] sqlite3_vfs* vfs, const char* name, int size,
     return SQLITE_OK;
 }
 
+std::atomic<sqlite3_vfs*>& system_slot() noexcept
+{
+    static std::atomic<sqlite3_vfs*> slot{nullptr};
+    return slot;
+}
+
 sqlite3_vfs* system_vfs() noexcept
 {
-    return sqlite3_vfs_find(nullptr);
+    return system_slot().load();
 }
 
 int randomness([[maybe_unused]] sqlite3_vfs* vfs, int size, char* output) noexcept
@@ -485,12 +514,22 @@ namespace memory_vfs {
 const char* name()
 {
     static const char* const registered = [] {
-        if (sqlite3_vfs_register(&memory(), 0) != SQLITE_OK) {
+        system_slot().store(sqlite3_vfs_find(nullptr));
+        if (system_slot().load() == nullptr || sqlite3_vfs_register(&memory(), 0) != SQLITE_OK) {
             throw std::runtime_error("the memory VFS could not be registered");
         }
         return vfs_name;
     }();
     return registered;
+}
+
+void make_default(bool memory_first)
+{
+    static_cast<void>(name());
+    sqlite3_vfs* chosen = memory_first ? &memory() : system_vfs();
+    if (sqlite3_vfs_register(chosen, 1) != SQLITE_OK) {
+        throw std::runtime_error("the default VFS could not be changed");
+    }
 }
 
 void clear()
@@ -503,6 +542,7 @@ void clear()
     shared.slept = 0;
     shared.deletions.clear();
     shared.faults = MemoryFaults{};
+    shared.observer = nullptr;
 }
 
 std::uint64_t operations()
@@ -516,18 +556,21 @@ void count_operation()
 {
     auto& shared = state();
     const Guard guard(shared);
-    ++shared.operations;
+    count(shared);
+}
+
+void observe(MemoryObserver observer)
+{
+    auto& shared = state();
+    const Guard guard(shared);
+    shared.observer = std::move(observer);
 }
 
 MemoryFiles files()
 {
     auto& shared = state();
     const Guard guard(shared);
-    MemoryFiles snapshot;
-    for (const auto& [path, file] : shared.files) {
-        snapshot.emplace(path, MemoryFile{.current = file->current, .durable = file->durable});
-    }
-    return snapshot;
+    return copy_of(shared);
 }
 
 void restore(const MemoryFiles& files)

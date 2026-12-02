@@ -276,7 +276,7 @@ VaultAddress       = { type: u8, id_length: u8, id: bytes[64], counter: u64, non
 
 `VaultHeader`, `Manifest` and `VaultAddress` are kept on the device and never
 sent. The manifest and every address are stored only sealed, and the manifest
-is padded to one size (CRYPTO §10.4). "The header without `check`" is every
+is padded to one size (CRYPTO §10.4, §10.7). "The header without `check`" is every
 field before `check`, in this order.
 
 Every `seal_key` and `ssk` is kind 4; a `Card`'s `spk` is kind 1 and its

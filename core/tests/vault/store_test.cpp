@@ -790,7 +790,7 @@ TEST_P(VaultStore, CheckpointsDuringAScanAndEndsIt)
     EXPECT_EQ(test::error_of(store.next_row()), Error::invalid_parameters);
 }
 
-TEST_P(VaultStore, EndsTheScanAtAMalformedRow)
+TEST_P(VaultStore, EndsTheScanAtAMalformedRowAndTheSalvageScanSkipsIt)
 {
     const Place place(GetParam());
     const auto& material = Material::keystore();
@@ -804,6 +804,14 @@ TEST_P(VaultStore, EndsTheScanAtAMalformedRow)
     must(store.begin_scan());
     EXPECT_EQ(test::error_of(store.next_row()), Error::integrity);
     EXPECT_EQ(test::error_of(store.next_row()), Error::invalid_parameters);
+    must(store.begin_scan());
+    const auto kept = must(store.next_salvage_row());
+    if (!kept) {
+        FAIL() << "the salvage scan ended at the malformed row";
+    }
+    EXPECT_EQ(kept->slot, 132U);
+    EXPECT_FALSE(must(store.next_salvage_row()).has_value());
+    EXPECT_EQ(test::error_of(store.next_salvage_row()), Error::invalid_parameters);
 }
 
 TEST(VaultStoreMemory, WritesNothingWhileOpeningAVaultWithACommittedLog)

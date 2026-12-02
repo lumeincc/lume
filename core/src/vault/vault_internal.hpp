@@ -6,11 +6,16 @@
 #include "lume/crypto/aead.hpp"
 #include "lume/crypto/bytes.hpp"
 #include "lume/crypto/secret_bytes.hpp"
+#include "lume/vault/hardware.hpp"
+#include "lume/vault/vault.hpp"
 #include "lume/wire/structures.hpp"
 #include "vault/keys.hpp"
 #include "vault/records.hpp"
 
 #include <cstdint>
+#include <functional>
+#include <span>
+#include <string_view>
 #include <vector>
 
 namespace lume::vault::detail {
@@ -33,5 +38,25 @@ using Nonce = crypto::ByteArray<crypto::aead_nonce_size>;
 
 [[nodiscard]] Result<crypto::Bytes> seal_manifest(
     const OpenedHeader& opened, const std::vector<wire::ManifestEntry>& types, const Nonce& nonce);
+
+using Derive = std::function<Result<PassphraseKey>(std::string_view passphrase, const Salt& salt, Cost cost, Platform platform)>;
+
+[[nodiscard]] Result<PassphraseKey> derive_quickly(std::string_view passphrase, const Salt& salt, Cost cost, Platform platform);
+
+struct Environment {
+    const char* vfs = nullptr;
+    Derive derive;
+};
+
+struct Flows {
+    [[nodiscard]] static Result<Found> inspect(
+        std::string_view path, Hardware& hardware, Platform platform, const Environment& environment);
+    [[nodiscard]] static Result<Vault> create(std::string_view path, Hardware& hardware, Platform platform,
+        std::string_view passphrase, Protection protection, std::span<const Change> initial, const Environment& environment);
+    [[nodiscard]] static Result<Vault> unlock(std::string_view path, Hardware& hardware, Platform platform,
+        std::string_view passphrase, const Environment& environment);
+    [[nodiscard]] static Result<void> wipe(std::string_view path, Hardware& hardware, const Environment& environment);
+    [[nodiscard]] static bool holds_passphrase_key(const Vault& vault);
+};
 
 }

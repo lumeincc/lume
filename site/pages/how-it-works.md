@@ -159,11 +159,13 @@ Nothing is released yet. The core library is built and tested for:
 - the hybrid post-quantum handshake and the Double Ratchet;
 - the encoding of message content, sealed sender and padding;
 - directory key lists, username certificates and introduction cards;
-- the formats of the vault: its keys, header, records and manifest.
+- the vault: its keys, header, records and manifest, its storage, and how it
+  is created, unlocked, locked and wiped.
 
-The vault cannot yet store anything on a device, use secure hardware or be
-unlocked. Delivery tokens, receipts, attachments, group messaging, the session
-layer, the relay and the apps are not built yet. The specification is a draft,
+The vault cannot yet run on a device: the key stores it relies on, in secure
+hardware or in software, belong to the apps and are not built yet. Delivery
+tokens, receipts, attachments, group messaging, the session layer, the relay
+and the apps are not built yet either. The specification is a draft,
 revision {{spec-revision}}, and can still change.
 
 ## Read the specification

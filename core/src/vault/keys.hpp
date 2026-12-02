@@ -50,6 +50,7 @@ struct KeyAccess;
 [[nodiscard]] bool within_bounds(Cost cost, Cost ceiling) noexcept;
 [[nodiscard]] bool rotates(wire::HardwareMode mode) noexcept;
 [[nodiscard]] bool well_formed(const wire::VaultHeader& header) noexcept;
+[[nodiscard]] bool well_formed(const KeyName& name) noexcept;
 [[nodiscard]] bool names(const wire::VaultHeader& header, const KeyName& key) noexcept;
 [[nodiscard]] Result<void> check_new_passphrase(std::string_view passphrase, wire::HardwareMode mode);
 [[nodiscard]] Salt fresh_salt();

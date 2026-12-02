@@ -87,11 +87,6 @@ bool point_matches_mode(wire::HardwareMode mode, const std::optional<TpmPoint>& 
     return !point || point->front() == wire::tpm_point_uncompressed;
 }
 
-bool well_formed_name(const KeyName& name) noexcept
-{
-    return known_mode(name.mode) && name.epoch >= first_epoch && point_matches_mode(name.mode, name.point);
-}
-
 bool valid_ceiling(Cost ceiling) noexcept
 {
     return ceiling.ops >= cost_floor.ops && ceiling.ops <= cost_ceiling.ops && ceiling.mem >= cost_floor.mem
@@ -186,6 +181,21 @@ Result<wire::VaultHeader> seal(const SecretBytes& master_key, const SecretBytes&
     }
     std::ranges::copy(check->view(), header.check.begin());
     return header;
+}
+
+Result<void> derivable(std::string_view passphrase, Cost cost, Platform platform)
+{
+    const auto limits = limits_of(platform);
+    if (!limits) {
+        return std::unexpected(Error::invalid_parameters);
+    }
+    if (!within_bounds(cost, limits->ceiling)) {
+        return std::unexpected(Error::integrity);
+    }
+    if (passphrase.size() > passphrase_bound) {
+        return std::unexpected(Error::invalid_passphrase);
+    }
+    return {};
 }
 
 Result<OpenedHeader> written(Result<wire::VaultHeader> header, const SecretBytes& data_key, const KeyName& hardware)
@@ -328,6 +338,11 @@ bool well_formed(const wire::VaultHeader& header) noexcept
     return known_mode(header.hw_mode) && point_matches_mode(header.hw_mode, header.tpm_point) && header.epoch >= first_epoch;
 }
 
+bool well_formed(const KeyName& name) noexcept
+{
+    return known_mode(name.mode) && name.epoch >= first_epoch && point_matches_mode(name.mode, name.point);
+}
+
 bool names(const wire::VaultHeader& header, const KeyName& key) noexcept
 {
     if (key.mode != header.hw_mode) {
@@ -368,15 +383,8 @@ Salt fresh_salt()
 
 Result<PassphraseKey> derive_passphrase_key(std::string_view passphrase, const Salt& salt, Cost cost, Platform platform)
 {
-    const auto limits = limits_of(platform);
-    if (!limits) {
-        return std::unexpected(Error::invalid_parameters);
-    }
-    if (!within_bounds(cost, limits->ceiling)) {
-        return std::unexpected(Error::integrity);
-    }
-    if (passphrase.size() > passphrase_bound) {
-        return std::unexpected(Error::invalid_passphrase);
+    if (const auto admitted = derivable(passphrase, cost, platform); !admitted) {
+        return std::unexpected(admitted.error());
     }
     auto key = crypto::argon2id(passphrase, salt, cost.ops, cost.mem);
     if (!key) {
@@ -397,7 +405,7 @@ Result<SecretBytes> hardware_input(const OpenedHeader& opened)
 
 Result<HardwareKey> hardware_key(const KeyName& name, crypto::ByteView output)
 {
-    if (!well_formed_name(name)) {
+    if (!well_formed(name)) {
         return std::unexpected(Error::invalid_parameters);
     }
     if (output.size() != hardware_secret_size || crypto::detail::is_zero(output)) {
@@ -548,6 +556,20 @@ Result<OpenedHeader> rekeyed_header(
     return written(seal(KeyAccess::secret(master_key), data_key, master_key.salt(), master_key.cost(), name,
                        header.epoch + 1, nonce),
         data_key, name);
+}
+
+Result<PassphraseKey> derive_quickly(std::string_view passphrase, const Salt& salt, Cost cost, Platform platform)
+{
+    if (const auto admitted = derivable(passphrase, cost, platform); !admitted) {
+        return std::unexpected(admitted.error());
+    }
+    const auto stated = crypto::Encoder{}.u32(cost.ops).u32(cost.mem).take();
+    SecretBytes message(stated.size() + passphrase.size());
+    const auto target = message.writable();
+    std::ranges::copy(stated, target.begin());
+    std::ranges::transform(passphrase, target.subspan(stated.size()).begin(),
+        [](char unit) { return static_cast<std::uint8_t>(unit); });
+    return KeyAccess::passphrase_key(crypto::hmac_sha256(salt, message.view()), salt, cost);
 }
 
 }
