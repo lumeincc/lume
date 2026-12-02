@@ -59,7 +59,17 @@ struct Stored {
     std::vector<StoredRow> rows;
 };
 
-using Contents = std::map<std::pair<vault::RecordType, crypto::Bytes>, crypto::Bytes>;
+using RecordKey = std::pair<vault::RecordType, crypto::Bytes>;
+
+struct ByteOrder {
+    [[nodiscard]] bool operator()(crypto::ByteView first, crypto::ByteView second) const noexcept;
+};
+
+struct RecordOrder {
+    [[nodiscard]] bool operator()(const RecordKey& first, const RecordKey& second) const noexcept;
+};
+
+using Contents = std::map<RecordKey, crypto::Bytes, RecordOrder>;
 
 class Rig {
 public:

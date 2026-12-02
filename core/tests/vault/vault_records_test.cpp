@@ -208,7 +208,7 @@ TEST(VaultRecordCalls, ListsTheIdsOfOneTypeInByteOrder)
         seen.emplace_back(id.begin(), id.end());
     }
     std::vector<Bytes> sorted = ids;
-    std::ranges::sort(sorted);
+    std::ranges::sort(sorted, test::ByteOrder{});
     EXPECT_EQ(seen, sorted);
     EXPECT_TRUE(listed.at(listed.size()).empty());
     EXPECT_EQ(must(vault.list(3)).size(), 0U);

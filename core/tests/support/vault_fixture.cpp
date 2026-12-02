@@ -236,6 +236,23 @@ MemoryFiles significant(MemoryFiles files)
     return files;
 }
 
+bool ByteOrder::operator()(crypto::ByteView first, crypto::ByteView second) const noexcept
+{
+    const auto [left_at, right_at] = std::ranges::mismatch(first, second);
+    if (right_at == second.end()) {
+        return false;
+    }
+    return left_at == first.end() || *left_at < *right_at;
+}
+
+bool RecordOrder::operator()(const RecordKey& first, const RecordKey& second) const noexcept
+{
+    if (first.first != second.first) {
+        return first.first < second.first;
+    }
+    return ByteOrder{}(first.second, second.second);
+}
+
 bool log_is_empty(const Place& place)
 {
     const auto log = place.read("-wal");

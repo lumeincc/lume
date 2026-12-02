@@ -49,7 +49,7 @@ enum class Action : std::uint8_t {
     rekey = 5,
 };
 
-using Key = std::pair<RecordType, Bytes>;
+using Key = test::RecordKey;
 
 Key any_key()
 {
@@ -74,7 +74,7 @@ std::vector<Planned> any_batch()
 {
     const auto count = *rc::gen::inRange<std::size_t>(1, batch_bound + 1);
     std::vector<Planned> planned;
-    std::set<Key> used;
+    std::set<Key, test::RecordOrder> used;
     for (std::size_t index = 0; index < count; ++index) {
         auto key = any_key();
         if (!used.insert(key).second) {
