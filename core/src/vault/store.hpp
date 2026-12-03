@@ -69,6 +69,9 @@ class Store;
 
 namespace detail {
 
+[[nodiscard]] bool worth_reclaiming(std::int64_t free_pages, std::int64_t page_count) noexcept;
+[[nodiscard]] bool recompiles_once_sealed(int action, const char* first, const char* second, const char* database) noexcept;
+
 struct Setting {
     std::string name;
     std::string value;
@@ -106,6 +109,7 @@ public:
         crypto::ByteView old_manifest, crypto::ByteView new_manifest);
     [[nodiscard]] CommitResult mark_wiped();
     [[nodiscard]] Result<void> checkpoint();
+    [[nodiscard]] Result<bool> reclaim();
     void seal_statements() noexcept;
 
 private:

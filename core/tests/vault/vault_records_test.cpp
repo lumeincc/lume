@@ -45,6 +45,11 @@ using wire::HardwareMode;
 constexpr RecordType contacts = 1;
 constexpr RecordType sessions = 2;
 constexpr std::array<RecordType, 2> record_types{contacts, sessions};
+constexpr std::size_t large_records = 9;
+constexpr std::size_t few_records = 6;
+constexpr std::size_t reclaim_floor = 256;
+constexpr std::size_t page_bytes = 4096;
+constexpr std::uint64_t broken_search_bound = 64;
 
 class VaultRecordCalls : public ::testing::TestWithParam<HardwareMode> {};
 
@@ -447,6 +452,144 @@ TEST(VaultRecordCalls, RefusesAWrongPassphraseWithoutTouchingALogThatHoldsFrames
     EXPECT_EQ(test::read(vault, contacts, bytes_of("dave")), std::optional<Bytes>(test::payload_of(9)));
     vault.lock();
     EXPECT_TRUE(test::log_is_empty(rig.place()));
+}
+
+void remove_fillers(Vault& vault, RecordType type, std::size_t count)
+{
+    std::vector<Bytes> ids;
+    ids.reserve(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        ids.push_back(bytes_of("filler-" + std::to_string(index)));
+    }
+    std::vector<Change> changes;
+    changes.reserve(count);
+    for (const auto& id : ids) {
+        changes.push_back(Change{.type = type, .id = id, .payload = std::nullopt});
+    }
+    must(vault.write(changes));
+}
+
+std::size_t file_size(const Rig& rig)
+{
+    const auto bytes = test::memory_vfs::content(rig.place().path());
+    return bytes ? bytes->size() : 0;
+}
+
+void close_large(Rig& rig)
+{
+    auto vault = must(rig.create());
+    test::fill(vault, sessions, large_records, payload_bound);
+    must(vault.put(contacts, bytes_of("kept"), test::payload_of(4)));
+}
+
+TEST(VaultRecordCalls, GivesBackTheSpaceOfRemovedRecordsWhenItLocks)
+{
+    Rig rig(HardwareMode::keystore);
+    close_large(rig);
+    auto vault = must(rig.unlock());
+    remove_fillers(vault, sessions, large_records);
+    const auto full = file_size(rig);
+    vault.lock();
+    EXPECT_LE(file_size(rig) + (reclaim_floor * page_bytes), full);
+    EXPECT_FALSE(vault.erasure_pending());
+    EXPECT_TRUE(test::log_is_empty(rig.place()));
+    auto opened = must(rig.unlock());
+    EXPECT_EQ(test::contents_of(opened, record_types), (test::Contents{{{contacts, bytes_of("kept")}, test::payload_of(4)}}));
+}
+
+TEST(VaultRecordCalls, KeepsTheFileSizeWhileFewPagesAreFree)
+{
+    Rig rig(HardwareMode::keystore);
+    close_large(rig);
+    auto vault = must(rig.unlock());
+    remove_fillers(vault, sessions, few_records);
+    const auto full = file_size(rig);
+    vault.lock();
+    EXPECT_EQ(file_size(rig), full);
+    EXPECT_TRUE(test::log_is_empty(rig.place()));
+}
+
+TEST(VaultRecordCalls, LeavesTheFileAsItIsWhenItLocksAfterDamage)
+{
+    Rig rig(HardwareMode::keystore);
+    close_large(rig);
+    const auto kept = row_of_size(test::stored(rig.place()), record_minimum);
+    auto vault = must(rig.unlock());
+    auto changed = kept.record;
+    changed.back() ^= 1U;
+    test::replace_in_file(rig.place(), kept.record, changed);
+    remove_fillers(vault, sessions, large_records);
+    EXPECT_EQ(error_of(vault.get(contacts, bytes_of("kept"))), Error::integrity);
+    const auto before = test::memory_vfs::files();
+    vault.lock();
+    EXPECT_EQ(test::memory_vfs::content(rig.place().path()), before.at(rig.place().path()).current);
+}
+
+TEST(VaultRecordCalls, LeavesTheVacuumToALaterLockWhileACheckpointIsPending)
+{
+    Rig rig(HardwareMode::keystore);
+    close_large(rig);
+    auto vault = must(rig.unlock());
+    test::memory_vfs::inject(test::MemoryFaults{
+        .read = 0, .write = SQLITE_IOERR_WRITE, .open = 0, .busy_locks = 0, .after = 0, .file = rig.place().path()});
+    remove_fillers(vault, sessions, large_records);
+    EXPECT_TRUE(vault.erasure_pending());
+    const auto full = file_size(rig);
+    const auto log = test::memory_vfs::content(rig.place().path("-wal"));
+    vault.lock();
+    test::heal_storage();
+    EXPECT_TRUE(vault.erasure_pending());
+    EXPECT_EQ(file_size(rig), full);
+    EXPECT_EQ(test::memory_vfs::content(rig.place().path("-wal")), log);
+    must(rig.unlock()).lock();
+    EXPECT_LE(file_size(rig) + (reclaim_floor * page_bytes), full);
+    EXPECT_TRUE(test::log_is_empty(rig.place()));
+}
+
+TEST(VaultRecordCalls, LocksABrokenSessionWithoutAVacuum)
+{
+    Rig rig(HardwareMode::keystore);
+    close_large(rig);
+    const auto closed = rig.snapshot();
+    for (std::uint64_t step = 0; step < broken_search_bound; ++step) {
+        rig.restore(closed);
+        auto vault = must(rig.unlock());
+        remove_fillers(vault, sessions, large_records);
+        test::memory_vfs::inject(test::failing_writes(SQLITE_IOERR_WRITE, test::memory_vfs::operations() + step));
+        [[maybe_unused]] const auto written = vault.put(contacts, bytes_of("erin"), test::payload_of(10));
+        test::heal_storage();
+        if (vault.status() != Status::broken || vault.erasure_pending()) {
+            continue;
+        }
+        const auto files = significant(test::memory_vfs::files());
+        vault.lock();
+        EXPECT_EQ(significant(test::memory_vfs::files()), files);
+        must(rig.unlock()).lock();
+        EXPECT_TRUE(test::log_is_empty(rig.place()));
+        return;
+    }
+    FAIL() << "no fault left the session broken with its checkpoints done";
+}
+
+TEST(VaultRecordCalls, WipesWithoutGivingBackTheSpaceFirst)
+{
+    Rig rig(HardwareMode::keystore);
+    close_large(rig);
+    auto vault = must(rig.unlock());
+    remove_fillers(vault, sessions, large_records);
+    const auto full = file_size(rig);
+    const auto path = rig.place().path();
+    std::set<std::size_t> sizes;
+    test::memory_vfs::observe([&sizes, &path](const test::MemoryFiles& files) {
+        if (const auto found = files.find(path); found != files.end()) {
+            sizes.insert(found->second.current.size());
+        }
+    });
+    const auto wiped = vault.lock_and_wipe();
+    test::memory_vfs::observe({});
+    EXPECT_TRUE(wiped.has_value());
+    EXPECT_EQ(sizes, std::set<std::size_t>{full});
+    EXPECT_FALSE(test::vault_files_exist(rig.place()));
 }
 
 TEST_P(VaultRecordCalls, StopsAtABodyChangedWhileTheVaultIsOpen)

@@ -31,6 +31,7 @@ struct MemoryFaults {
     int open = 0;
     std::uint64_t busy_locks = 0;
     std::uint64_t after = 0;
+    std::string file = {};
 };
 
 using MemoryObserver = std::function<void(const MemoryFiles&)>;

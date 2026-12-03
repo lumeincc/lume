@@ -27,9 +27,11 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -47,6 +49,9 @@ using test::Place;
 
 constexpr std::array<std::string_view, 4> companion_files{"", "-wal", "-shm", "-journal"};
 constexpr std::uint64_t busy_microseconds = 2000000;
+constexpr std::uint8_t large_rows = 10;
+constexpr std::size_t reclaim_floor = 256;
+constexpr std::size_t page_bytes = 4096;
 
 constexpr std::array<std::pair<int, int>, 14> db_configs{{
     {SQLITE_DBCONFIG_DEFENSIVE, 1},
@@ -175,6 +180,13 @@ std::size_t size_of(const Place& place, std::string_view suffix)
 {
     const auto bytes = place.read(suffix);
     return bytes ? bytes->size() : 0;
+}
+
+bool reclaimed(Store& store)
+{
+    const auto result = store.reclaim();
+    EXPECT_TRUE(result.has_value()) << "error " << (result ? 0 : static_cast<int>(result.error()));
+    return result.value_or(false);
 }
 
 int probe(const std::string& path)
@@ -479,6 +491,99 @@ TEST_P(VaultStore, MarksTheVaultWiped)
     }
     EXPECT_EQ(test::error_of(Store::open_existing(place.path(), place.vfs())), Error::wiped);
     EXPECT_EQ(test::error_of(Store::open_new(place.path(), place.vfs())), Error::vault_exists);
+}
+
+TEST(VaultStoreLibrary, ReclaimsOnlyWhenMoreThan256PagesAndAQuarterOfTheFileAreFree)
+{
+    EXPECT_FALSE(detail::worth_reclaiming(0, 0));
+    EXPECT_FALSE(detail::worth_reclaiming(256, 300));
+    EXPECT_TRUE(detail::worth_reclaiming(257, 300));
+    EXPECT_TRUE(detail::worth_reclaiming(257, 1027));
+    EXPECT_FALSE(detail::worth_reclaiming(257, 1028));
+    EXPECT_FALSE(detail::worth_reclaiming(500, 2000));
+    EXPECT_TRUE(detail::worth_reclaiming(501, 2000));
+}
+
+TEST(VaultStoreLibrary, LetsOnlyThePageCountAndTheVacuumRecompileOnceSealed)
+{
+    EXPECT_TRUE(detail::recompiles_once_sealed(SQLITE_PRAGMA, "page_count", nullptr, nullptr));
+    EXPECT_TRUE(detail::recompiles_once_sealed(SQLITE_PRAGMA, "incremental_vacuum", nullptr, nullptr));
+    EXPECT_FALSE(detail::recompiles_once_sealed(SQLITE_PRAGMA, "page_count", "1", nullptr));
+    EXPECT_FALSE(detail::recompiles_once_sealed(SQLITE_PRAGMA, "incremental_vacuum", "100", nullptr));
+    EXPECT_FALSE(detail::recompiles_once_sealed(SQLITE_PRAGMA, "page_count", nullptr, "main"));
+    EXPECT_FALSE(detail::recompiles_once_sealed(SQLITE_PRAGMA, "incremental_vacuum", nullptr, "temp"));
+    EXPECT_FALSE(detail::recompiles_once_sealed(SQLITE_PRAGMA, "freelist_count", nullptr, nullptr));
+    EXPECT_FALSE(detail::recompiles_once_sealed(SQLITE_PRAGMA, "writable_schema", nullptr, nullptr));
+    EXPECT_FALSE(detail::recompiles_once_sealed(SQLITE_PRAGMA, "page_counts", nullptr, nullptr));
+    EXPECT_FALSE(detail::recompiles_once_sealed(SQLITE_PRAGMA, nullptr, nullptr, nullptr));
+    EXPECT_FALSE(detail::recompiles_once_sealed(SQLITE_READ, "page_count", nullptr, nullptr));
+    EXPECT_FALSE(detail::recompiles_once_sealed(SQLITE_FUNCTION, nullptr, "incremental_vacuum", nullptr));
+    EXPECT_FALSE(detail::recompiles_once_sealed(SQLITE_SELECT, nullptr, nullptr, nullptr));
+}
+
+TEST_P(VaultStore, GivesBackTheFreePagesOnceEnoughAreFree)
+{
+    const Place place(GetParam());
+    const auto& material = Material::keystore();
+    std::vector<test::SealedRow> rows;
+    rows.reserve(large_rows);
+    for (std::uint8_t index = 0; index < large_rows; ++index) {
+        rows.push_back(
+            material.row(std::uint64_t{3001} + index, index, test::patterned(payload_bound, index), "large-" + std::to_string(index)));
+    }
+    {
+        auto store = test::created(place, material, {});
+        EXPECT_EQ(test::error_of(Store::open_new(place.path("-other"), place.vfs()).and_then([](Store other) { return other.reclaim(); })),
+            Error::invalid_parameters);
+        std::vector<RowChange> inserts;
+        std::ranges::transform(rows, std::back_inserter(inserts), test::inserted);
+        ASSERT_EQ(store.commit(inserts, std::nullopt, material.manifest(1), material.manifest(2)).outcome, Outcome::committed);
+        ASSERT_TRUE(store.checkpoint().has_value());
+        EXPECT_FALSE(reclaimed(store));
+        const std::vector<RowChange> few{test::erased(rows.at(0)), test::erased(rows.at(1))};
+        ASSERT_EQ(store.commit(few, std::nullopt, material.manifest(2), material.manifest(3)).outcome, Outcome::committed);
+        ASSERT_TRUE(store.checkpoint().has_value());
+        const auto before = size_of(place, "");
+        EXPECT_FALSE(reclaimed(store));
+        EXPECT_EQ(size_of(place, "-wal"), 0U);
+        EXPECT_EQ(size_of(place, ""), before);
+    }
+    auto store = must(Store::open_existing(place.path(), place.vfs()));
+    std::vector<RowChange> erases;
+    std::ranges::transform(rows | std::views::drop(2) | std::views::take(large_rows - 3), std::back_inserter(erases), test::erased);
+    ASSERT_EQ(store.commit(erases, std::nullopt, material.manifest(3), material.manifest(4)).outcome, Outcome::committed);
+    ASSERT_TRUE(store.checkpoint().has_value());
+    const auto full = size_of(place, "");
+    must(store.begin_scan());
+    ASSERT_TRUE(must(store.next_row()).has_value());
+    EXPECT_TRUE(reclaimed(store));
+    EXPECT_EQ(test::error_of(store.next_row()), Error::invalid_parameters);
+    EXPECT_GT(size_of(place, "-wal"), 0U);
+    ASSERT_TRUE(store.checkpoint().has_value());
+    EXPECT_EQ(size_of(place, "-wal"), 0U);
+    EXPECT_LE(size_of(place, "") + (reclaim_floor * page_bytes), full);
+    EXPECT_FALSE(reclaimed(store));
+    EXPECT_EQ(must(store.body(rows.back().slot)), std::optional<Bytes>(rows.back().record));
+    EXPECT_EQ(scanned(store), (std::map<std::uint64_t, Bytes>{{rows.back().slot, rows.back().address}}));
+    std::vector<test::SealedRow> again;
+    again.reserve(large_rows);
+    for (std::uint8_t index = 0; index < large_rows; ++index) {
+        const auto seed = static_cast<std::uint8_t>(large_rows + index);
+        again.push_back(
+            material.row(std::uint64_t{4001} + index, seed, test::patterned(payload_bound, seed), "again-" + std::to_string(index)));
+    }
+    std::vector<RowChange> refill;
+    std::ranges::transform(again, std::back_inserter(refill), test::inserted);
+    ASSERT_EQ(store.commit(refill, std::nullopt, material.manifest(4), material.manifest(5)).outcome, Outcome::committed);
+    std::vector<RowChange> emptied;
+    std::ranges::transform(again, std::back_inserter(emptied), test::erased);
+    ASSERT_EQ(store.commit(emptied, std::nullopt, material.manifest(5), material.manifest(6)).outcome, Outcome::committed);
+    ASSERT_TRUE(store.checkpoint().has_value());
+    const auto refilled = size_of(place, "");
+    EXPECT_TRUE(reclaimed(store));
+    ASSERT_TRUE(store.checkpoint().has_value());
+    EXPECT_LE(size_of(place, "") + (reclaim_floor * page_bytes), refilled);
+    EXPECT_TRUE(detail::sealed(store));
 }
 
 TEST_P(VaultStore, RemovesEveryFileItMayHaveLeft)
