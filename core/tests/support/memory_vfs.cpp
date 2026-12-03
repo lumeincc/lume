@@ -136,9 +136,10 @@ void count(State& shared)
     ++shared.operations;
 }
 
-bool writes_fail(const State& shared) noexcept
+bool writes_fail(const State& shared, std::string_view name) noexcept
 {
-    return shared.faults.write != 0 && shared.operations > shared.faults.after;
+    return shared.faults.write != 0 && shared.operations > shared.faults.after
+        && (shared.faults.file.empty() || name == shared.faults.file);
 }
 
 int close_file(sqlite3_file* file) noexcept
@@ -195,7 +196,7 @@ int write_file(sqlite3_file* file, const void* buffer, int amount, sqlite3_int64
             return SQLITE_IOERR_WRITE;
         }
         count(shared);
-        if (writes_fail(shared)) {
+        if (writes_fail(shared, handle->name)) {
             return shared.faults.write;
         }
         const std::span source(static_cast<const std::uint8_t*>(buffer), static_cast<std::size_t>(amount));
@@ -219,7 +220,7 @@ int truncate_file(sqlite3_file* file, sqlite3_int64 size) noexcept
             return SQLITE_IOERR_TRUNCATE;
         }
         count(shared);
-        if (writes_fail(shared)) {
+        if (writes_fail(shared, handle->name)) {
             return shared.faults.write;
         }
         handle->file->current.resize(static_cast<std::size_t>(size));
@@ -237,7 +238,7 @@ int sync_file(sqlite3_file* file, [[maybe_unused]] int flags) noexcept
             return SQLITE_IOERR_FSYNC;
         }
         count(shared);
-        if (writes_fail(shared)) {
+        if (writes_fail(shared, handle->name)) {
             return shared.faults.write;
         }
         handle->file->durable = handle->file->current;
@@ -396,7 +397,7 @@ int delete_file([[maybe_unused]] sqlite3_vfs* vfs, const char* name, int sync_di
         const Guard guard(shared);
         count(shared);
         shared.deletions.push_back(MemoryDeletion{.name = name, .synced = sync_directory != 0});
-        if (writes_fail(shared)) {
+        if (writes_fail(shared, name)) {
             return shared.faults.write;
         }
         const auto found = shared.files.find(std::string_view(name));

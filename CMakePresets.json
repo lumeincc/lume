@@ -74,7 +74,8 @@
       "displayName": "Windows, MSVC, Ninja, release",
       "inherits": "windows-msvc-ninja",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
+        "CMAKE_BUILD_TYPE": "Release",
+        "LUME_VAULT_CRASH_TWO_LEVEL": "ON"
       }
     },
     {
@@ -142,7 +143,8 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_COMPILER": "gcc",
-        "CMAKE_CXX_COMPILER": "g++"
+        "CMAKE_CXX_COMPILER": "g++",
+        "LUME_VAULT_CRASH_TWO_LEVEL": "ON"
       }
     },
     {

@@ -258,6 +258,11 @@ void FakeHardware::offer(wire::HardwareMode mode) noexcept
     offered_ = mode;
 }
 
+void FakeHardware::derive_secrets(crypto::ByteView seed)
+{
+    derivation_ = bytes_of(seed);
+}
+
 void FakeHardware::inject(const Fault& fault)
 {
     faults_.push_back(fault);
@@ -369,7 +374,7 @@ vault::HardwareResult<KeyName> FakeHardware::create_rotating(const KeyName& requ
     if (secret.size() != (keystore ? 0 : vault::hardware_secret_size)) {
         return std::unexpected(HardwareError::failure);
     }
-    auto stored = keystore || lies(Lie::other_secret) ? random_bytes(vault::hardware_secret_size) : bytes_of(secret);
+    auto stored = keystore || lies(Lie::other_secret) ? fresh_secret(requested) : bytes_of(secret);
     const KeyName name{.mode = requested.mode, .epoch = requested.epoch, .point = std::nullopt};
     const auto existing = find(name);
     if (existing != device_.keys.end()) {
@@ -381,6 +386,16 @@ vault::HardwareResult<KeyName> FakeHardware::create_rotating(const KeyName& requ
     }
     device_.keys.push_back(FakeKey{.name = name, .secret = std::move(stored), .authorisation = {}});
     return name;
+}
+
+crypto::Bytes FakeHardware::fresh_secret(const KeyName& name) const
+{
+    if (!derivation_) {
+        return random_bytes(vault::hardware_secret_size);
+    }
+    crypto::Encoder encoder;
+    encoder.u8(static_cast<std::uint8_t>(name.mode)).u64(name.epoch);
+    return hmac(*derivation_, encoder.view());
 }
 
 vault::HardwareResult<crypto::Bytes> FakeHardware::output_of(const FakeKey& key, crypto::ByteView input)
