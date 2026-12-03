@@ -15,6 +15,7 @@ option(LUME_BUILD_TESTS "Build the test suites" ON)
 option(LUME_COVERAGE "Instrument the build for coverage" OFF)
 option(LUME_BUILD_FUZZERS "Build the libFuzzer targets, Clang only" OFF)
 option(LUME_BUILD_LAB "Build lume-lab, the live demonstration of the core" ON)
+option(LUME_VAULT_BENCH "Register the vault benchmark with CTest under the label bench" OFF)
 set(LUME_SANITIZERS "" CACHE STRING "Sanitizers to enable, for example address;undefined")
 
 include(cmake/LumeCompilerOptions.cmake)

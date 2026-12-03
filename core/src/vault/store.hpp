@@ -98,6 +98,7 @@ public:
     [[nodiscard]] const Opened& opened() const noexcept;
     [[nodiscard]] Result<void> begin_scan();
     [[nodiscard]] Result<std::optional<ScannedRow>> next_row();
+    [[nodiscard]] Result<std::optional<ScannedRow>> next_salvage_row();
     [[nodiscard]] Result<std::optional<crypto::Bytes>> body(std::uint64_t slot);
     [[nodiscard]] Result<std::optional<crypto::Bytes>> salvage_body(std::uint64_t slot);
     [[nodiscard]] CommitResult initialise(crypto::ByteView header, crypto::ByteView manifest, std::span<const RowChange> rows);

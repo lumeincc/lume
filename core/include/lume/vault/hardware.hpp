@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <span>
 
 namespace lume::vault {
 
@@ -39,5 +40,22 @@ enum class HardwareError : std::uint8_t {
 
 template <typename T>
 using HardwareResult = std::expected<T, HardwareError>;
+
+class Hardware {
+public:
+    Hardware() = default;
+    Hardware(const Hardware&) = delete;
+    Hardware& operator=(const Hardware&) = delete;
+    Hardware(Hardware&&) = delete;
+    Hardware& operator=(Hardware&&) = delete;
+    virtual ~Hardware() = default;
+
+    [[nodiscard]] virtual wire::HardwareMode offered() noexcept = 0;
+    [[nodiscard]] virtual HardwareResult<std::size_t> keys(std::span<KeyName, key_inventory_bound> out) noexcept = 0;
+    [[nodiscard]] virtual HardwareResult<KeyName> create(const KeyName& requested, crypto::ByteView secret) noexcept = 0;
+    [[nodiscard]] virtual HardwareResult<std::size_t> evaluate(
+        const KeyName& key, crypto::ByteView input, std::span<std::uint8_t, hardware_secret_size> output) noexcept = 0;
+    [[nodiscard]] virtual HardwareResult<void> erase(const KeyName& key) noexcept = 0;
+};
 
 }

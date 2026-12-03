@@ -30,7 +30,10 @@ struct MemoryFaults {
     int write = 0;
     int open = 0;
     std::uint64_t busy_locks = 0;
+    std::uint64_t after = 0;
 };
+
+using MemoryObserver = std::function<void(const MemoryFiles&)>;
 
 struct MemoryDeletion {
     std::string name;
@@ -42,9 +45,11 @@ struct MemoryDeletion {
 namespace memory_vfs {
 
 [[nodiscard]] const char* name();
+void make_default(bool memory_first);
 void clear();
 [[nodiscard]] std::uint64_t operations();
 void count_operation();
+void observe(MemoryObserver observer);
 [[nodiscard]] MemoryFiles files();
 void restore(const MemoryFiles& files);
 void lose_power();

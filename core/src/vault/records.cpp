@@ -41,6 +41,17 @@ constexpr std::size_t term_message_bound = 128;
 
 class StackMessage {
 public:
+    StackMessage() = default;
+    StackMessage(const StackMessage&) = delete;
+    StackMessage(StackMessage&&) = default;
+    StackMessage& operator=(const StackMessage&) = delete;
+    StackMessage& operator=(StackMessage&&) = default;
+
+    ~StackMessage()
+    {
+        crypto::detail::wipe(bytes_);
+    }
+
     void raw(crypto::ByteView bytes) noexcept
     {
         const auto room = std::span(bytes_).subspan(size_);
@@ -90,9 +101,15 @@ bool valid_address(const RecordAddress& address) noexcept
     return address.type != 0 && address.id.size() <= record_id_bound;
 }
 
-crypto::Bytes record_data(const RecordAddress& address)
+StackMessage record_data(const RecordAddress& address)
 {
-    return crypto::Encoder{}.label("vault/record").u8(address.type).prefixed(address.id).u64(address.counter).take();
+    StackMessage message;
+    message.raw(crypto::label("vault/record"));
+    message.u8(address.type);
+    message.u32(static_cast<std::uint32_t>(address.id.size()));
+    message.raw(address.id);
+    message.u64(address.counter);
+    return message;
 }
 
 crypto::Bytes address_data(std::uint64_t slot)
@@ -198,7 +215,11 @@ Result<SecretBytes> open_record(const Keys& keys, const RecordAddress& address, 
     if (!constant_time_equal(record.first(crypto::aead_nonce_size), expected)) {
         return std::unexpected(Error::integrity);
     }
-    const auto padded = crypto::aead_open(key, record_data(address), record);
+    const auto data = record_data(address);
+    if (data.overflowed()) {
+        return std::unexpected(Error::integrity);
+    }
+    const auto padded = crypto::aead_open(key, data.view(), record);
     if (!padded) {
         return std::unexpected(Error::integrity);
     }
@@ -320,11 +341,15 @@ Result<crypto::Bytes> seal_record(const Keys& keys, const RecordAddress& address
     if (!size) {
         return std::unexpected(Error::record_too_large);
     }
+    const auto data = record_data(address);
+    if (data.overflowed()) {
+        return std::unexpected(Error::invalid_parameters);
+    }
     SecretBytes padded(*size);
     if (!crypto::detail::pad_into(payload, padded.writable(), record_buckets)) {
         return std::unexpected(Error::library_failure);
     }
-    const auto sealed = crypto::detail::aead_encrypt(key, nonce, record_data(address), padded.view());
+    const auto sealed = crypto::detail::aead_encrypt(key, nonce, data.view(), padded.view());
     if (!sealed) {
         return std::unexpected(Error::library_failure);
     }

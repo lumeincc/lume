@@ -43,7 +43,7 @@ class GuardedHeaders(unittest.TestCase):
 
     def test_the_internal_header_is_for_its_owners_and_the_tests(self) -> None:
         self.assertEqual(failures_for("core/tests/vault/vault_test.cpp", '#include "vault/vault_internal.hpp"'), [])
-        for name in ("core/src/vault/keys.cpp", "core/src/vault/records.cpp", "core/src/vault/index.cpp"):
+        for name in ("core/src/vault/keys.cpp", "core/src/vault/records.cpp", "core/src/vault/index.cpp", "core/src/vault/vault.cpp"):
             with self.subTest(name=name):
                 self.assertEqual(failures_for(name, '#include "vault/vault_internal.hpp"'), [])
         for name in ("core/src/vault/store.cpp", "core/src/session/session.cpp", "core/fuzz/vault_fuzzer.cpp"):
@@ -60,12 +60,12 @@ class GuardedHeaders(unittest.TestCase):
     def test_a_guarded_header_cannot_be_reached_through_another_file(self) -> None:
         files = {
             "core/tests/support/vault.hpp": '#include "vault/vault_internal.hpp"\n',
-            "core/src/vault/vault.cpp": '#include "../../tests/support/vault.hpp"\n',
+            "core/src/vault/store.cpp": '#include "../../tests/support/vault.hpp"\n',
             "core/tests/vault/store_test.cpp": '#include "support/vault.hpp"\n',
         }
         failures = check(files, HEADERS)
         self.assertEqual(len(failures), 1)
-        self.assertIn("core/src/vault/vault.cpp", failures[0])
+        self.assertIn("core/src/vault/store.cpp", failures[0])
         self.assertIn("through core/tests/support/vault.hpp", failures[0])
 
     def test_public_headers_include_only_public_and_standard_headers(self) -> None:

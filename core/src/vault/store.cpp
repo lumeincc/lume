@@ -509,6 +509,22 @@ bool exists(sqlite3_vfs* system, std::string_view path)
     return !full || present(system, *full, SQLITE_ACCESS_EXISTS) || present(system, *full, SQLITE_ACCESS_READWRITE);
 }
 
+Result<void> writable(sqlite3* database)
+{
+    if (sqlite3_db_readonly(database, "main") == 0) {
+        return {};
+    }
+    sqlite3_vfs* system = nullptr;
+    const char* name = sqlite3_db_filename(database, "main");
+    if (sqlite3_file_control(database, "main", SQLITE_FCNTL_VFS_POINTER, static_cast<void*>(&system)) != SQLITE_OK
+        || system == nullptr || name == nullptr) {
+        return std::unexpected(Error::storage);
+    }
+    int found = 0;
+    const bool file_writable = system->xAccess(system, name, SQLITE_ACCESS_READWRITE, &found) == SQLITE_OK && found != 0;
+    return std::unexpected(file_writable ? Error::integrity : Error::storage);
+}
+
 Result<void> configure(sqlite3* database)
 {
     for (const auto& option : options) {
@@ -772,7 +788,7 @@ struct Store::Connection {
         return {};
     }
 
-    [[nodiscard]] Result<std::optional<ScannedRow>> next_row()
+    [[nodiscard]] Result<std::optional<ScannedRow>> next_row(bool salvage)
     {
         if (!holds_vault() || !scanning_) {
             return std::unexpected(Error::invalid_parameters);
@@ -782,23 +798,22 @@ struct Store::Connection {
             stop_reading();
             return std::unexpected(error);
         };
-        const int code = sqlite3_step(scan);
-        if (code == SQLITE_DONE) {
-            stop_reading();
-            return std::optional<ScannedRow>{};
+        for (;;) {
+            const int code = sqlite3_step(scan);
+            if (code == SQLITE_DONE) {
+                stop_reading();
+                return std::optional<ScannedRow>{};
+            }
+            if (code != SQLITE_ROW) {
+                return stop(error_of(code));
+            }
+            if (auto row = scanned(scan)) {
+                return row;
+            }
+            if (!salvage) {
+                return stop(Error::integrity);
+            }
         }
-        if (code != SQLITE_ROW) {
-            return stop(error_of(code));
-        }
-        if (sqlite3_column_type(scan, 0) != SQLITE_INTEGER) {
-            return stop(Error::integrity);
-        }
-        const sqlite3_int64 slot = sqlite3_column_int64(scan, 0);
-        const auto address = blob_at(scan, 1, sealed_address_size, sealed_address_size);
-        if (slot < 1 || !address) {
-            return stop(Error::integrity);
-        }
-        return std::optional<ScannedRow>(ScannedRow{.slot = static_cast<std::uint64_t>(slot), .address = *address});
     }
 
     [[nodiscard]] Result<std::optional<crypto::Bytes>> read_body(std::uint64_t slot, bool salvage) const
@@ -971,6 +986,19 @@ private:
         return opened_.content == Content::vault;
     }
 
+    [[nodiscard]] static std::optional<ScannedRow> scanned(sqlite3_stmt* scan) noexcept
+    {
+        if (sqlite3_column_type(scan, 0) != SQLITE_INTEGER) {
+            return std::nullopt;
+        }
+        const sqlite3_int64 slot = sqlite3_column_int64(scan, 0);
+        const auto address = blob_at(scan, 1, sealed_address_size, sealed_address_size);
+        if (slot < 1 || !address) {
+            return std::nullopt;
+        }
+        return ScannedRow{.slot = static_cast<std::uint64_t>(slot), .address = *address};
+    }
+
     void stop_reading() noexcept
     {
         for (const auto& read : std::span(statements_).first(read_statements)) {
@@ -1042,6 +1070,9 @@ private:
         }
         if (*content == Content::empty) {
             return std::unexpected(Error::no_vault);
+        }
+        if (const auto usable = writable(db()); !usable) {
+            return usable;
         }
         const auto row = prepare(db(), statement_text.at(index_of(Sql::vault_row)), 0);
         if (!row) {
@@ -1277,7 +1308,15 @@ Result<std::optional<ScannedRow>> Store::next_row()
     if (!connection_) {
         return std::unexpected(Error::invalid_parameters);
     }
-    return connection_->next_row();
+    return connection_->next_row(false);
+}
+
+Result<std::optional<ScannedRow>> Store::next_salvage_row()
+{
+    if (!connection_) {
+        return std::unexpected(Error::invalid_parameters);
+    }
+    return connection_->next_row(true);
 }
 
 Result<std::optional<crypto::Bytes>> Store::body(std::uint64_t slot)

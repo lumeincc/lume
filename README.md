@@ -32,12 +32,14 @@ Built and tested in the core library:
 - the Double Ratchet with header encryption;
 - the encoding of message content, sealed sender and padding;
 - directory key lists, username certificates and introduction cards;
-- the vault's formats: its key schedule, header, records, sealed record
-  addresses and sealed manifest.
+- the vault: its key schedule, header, records, sealed record addresses and
+  sealed manifest, its storage in SQLite, and the flows that create, unlock,
+  re-key, lock and wipe it.
 
 Not built yet:
 
-- the vault's storage, its use of hardware key stores, and unlocking;
+- the platform side of the vault's hardware binding: the Android Keystore,
+  Windows TPM and software-only key stores;
 - the session layer, which will hold sessions, prekeys, receipts and delivery
   tokens, and the C API;
 - attachments and group messaging;
