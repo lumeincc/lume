@@ -4,6 +4,7 @@
 #include "support/vault_fuzz.hpp"
 
 #include "lume/crypto/bytes.hpp"
+#include "lume/crypto/encoding.hpp"
 #include "lume/vault/hardware.hpp"
 #include "lume/vault/vault.hpp"
 #include "lume/wire/structures.hpp"
@@ -86,15 +87,7 @@ void read_type(vault::Vault& opened, vault::RecordType type, Scanned& scanned)
 
 crypto::Bytes framed(crypto::ByteView database, crypto::ByteView log)
 {
-    crypto::Bytes input(length_size + database.size() + log.size());
-    const auto length = static_cast<std::uint32_t>(database.size());
-    auto next = input.begin();
-    for (std::size_t index = 0; index < length_size; ++index) {
-        *next++ = static_cast<std::uint8_t>(length >> (byte_bits * (length_size - 1 - index)));
-    }
-    next = std::ranges::copy(database, next).out;
-    std::ranges::copy(log, next);
-    return input;
+    return crypto::Encoder{}.prefixed(database).raw(log).take();
 }
 
 Image unframed(crypto::ByteView input) noexcept
