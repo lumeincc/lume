@@ -741,25 +741,35 @@ public:
 
     void lock() noexcept
     {
-        if (store_ && erasure_pending_ && status_ != Status::broken) {
-            erasure_pending_ = !store_->checkpoint().has_value();
-        }
-        index_.reset();
-        hasher_.reset();
-        salvaged_.reset();
-        opened_.reset();
-        store_.reset();
-        scratch_ = SecretBytes{};
-        status_ = Status::locked;
+        close(true);
     }
 
     [[nodiscard]] Result<void> lock_and_wipe()
     {
-        lock();
+        close(false);
         return detail::Flows::wipe(path_, *hardware_, environment_);
     }
 
 private:
+    void close(bool reclaim) noexcept
+    {
+        index_.reset();
+        hasher_.reset();
+        salvaged_.reset();
+        opened_.reset();
+        scratch_ = SecretBytes{};
+        if (store_ && erasure_pending_ && status_ != Status::broken) {
+            erasure_pending_ = !store_->checkpoint().has_value();
+        }
+        if (reclaim && store_ && status_ == Status::open && !erasure_pending_) {
+            if (const auto reclaimed = store_->reclaim(); reclaimed && *reclaimed) {
+                erasure_pending_ = !store_->checkpoint().has_value();
+            }
+        }
+        store_.reset();
+        status_ = Status::locked;
+    }
+
     [[nodiscard]] Result<void> usable() const noexcept
     {
         switch (status_) {

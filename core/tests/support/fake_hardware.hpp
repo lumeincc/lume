@@ -103,6 +103,7 @@ public:
     [[nodiscard]] bool holds(const vault::KeyName& name) const noexcept;
 
     void offer(wire::HardwareMode mode) noexcept;
+    void derive_secrets(crypto::ByteView seed);
     void inject(const Fault& fault);
     void lie(Lie lie);
     void list_instead(std::vector<vault::KeyName> names);
@@ -121,6 +122,7 @@ private:
     [[nodiscard]] vault::HardwareResult<vault::KeyName> create_tpm(const vault::KeyName& requested, crypto::ByteView secret);
     [[nodiscard]] vault::HardwareResult<vault::KeyName> create_rotating(
         const vault::KeyName& requested, crypto::ByteView secret);
+    [[nodiscard]] crypto::Bytes fresh_secret(const vault::KeyName& name) const;
     [[nodiscard]] vault::HardwareResult<crypto::Bytes> output_of(const FakeKey& key, crypto::ByteView input);
     [[nodiscard]] std::size_t written(crypto::Bytes output, std::span<std::uint8_t, vault::hardware_secret_size> out);
 
@@ -131,6 +133,7 @@ private:
     std::set<Lie> lies_;
     std::optional<std::vector<vault::KeyName>> listing_;
     std::optional<std::uint64_t> halt_;
+    std::optional<crypto::Bytes> derivation_;
     std::uint64_t calls_ = 0;
     FakeCalls counts_;
     std::uint64_t evaluations_ = 0;

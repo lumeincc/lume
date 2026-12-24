@@ -14,6 +14,7 @@ add_executable(lume_core_tests
     support/memory_vfs.cpp
     support/store_fixture.cpp
     support/vault_fixture.cpp
+    support/vault_fuzz.cpp
     support/vectors.cpp
     card/card_test.cpp
     crypto/aead_test.cpp
@@ -46,6 +47,7 @@ add_executable(lume_core_tests
     vault/vault_change_test.cpp
     vault/vault_crash_test.cpp
     vault/vault_flows_test.cpp
+    vault/vault_fuzz_seeds_test.cpp
     vault/vault_property_test.cpp
     vault/vault_records_test.cpp
     vault/vault_secure_delete_test.cpp
@@ -73,8 +75,10 @@ target_link_libraries(lume_core_tests PRIVATE
 )
 target_compile_definitions(lume_core_tests PRIVATE
     LUME_TEST_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/vectors"
+    LUME_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../fuzz/corpus"
     LUME_THIRD_PARTY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../third_party"
     LUME_STORE_PROBE="$<TARGET_FILE:lume_store_probe>"
+    LUME_VAULT_CRASH_LEVELS=$<IF:$<BOOL:${LUME_VAULT_CRASH_TWO_LEVEL}>,2,1>
     _SILENCE_CXX23_ALIGNED_STORAGE_DEPRECATION_WARNING
 )
 lume_configure_target(lume_core_tests)

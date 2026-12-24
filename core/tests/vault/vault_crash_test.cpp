@@ -62,6 +62,10 @@ constexpr std::uint64_t later_epoch = 3;
 constexpr std::uint64_t stale_epoch = 7;
 constexpr std::uint64_t pending_search_bound = 128;
 constexpr std::size_t large_batch = changes_bound;
+constexpr std::size_t spacious_records = 9;
+constexpr std::size_t reclaim_floor = 256;
+constexpr std::size_t page_bytes = 4096;
+constexpr int crash_levels = LUME_VAULT_CRASH_LEVELS;
 constexpr std::array<std::uint8_t, 8> journal_magic{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7};
 
 enum class Kind : std::uint8_t {
@@ -97,10 +101,14 @@ struct Scenario {
     test::Contents after;
     std::string_view passphrase = first_passphrase;
     std::string_view next = first_passphrase;
+    std::string_view refused = stranger;
     Run run;
     std::vector<Crash> crashes{Crash::kill, Crash::power};
     std::uint64_t tears = torn_variants;
+    std::function<void()> settled = nullptr;
 };
+
+using Recover = std::function<void(const test::Snapshot&, const Scenario&)>;
 
 struct Edit {
     RecordType type = 0;
@@ -301,10 +309,11 @@ public:
 
 class Enumeration {
 public:
-    Enumeration(Rig& rig, Entry entry, const Scenario& scenario)
+    Enumeration(Rig& rig, Entry entry, const Scenario& scenario, Recover recover)
         : rig_(&rig)
         , entry_(std::move(entry))
         , scenario_(&scenario)
+        , recover_(std::move(recover))
         , start_(rig.snapshot())
     {
     }
@@ -405,7 +414,7 @@ private:
         expect_keys(state, found.epoch);
         const bool renewed = scenario_->kind == Kind::change && moved;
         const auto opener = renewed ? scenario_->next : scenario_->passphrase;
-        std::string_view other = stranger;
+        std::string_view other = scenario_->refused;
         if (scenario_->kind == Kind::change) {
             other = renewed ? scenario_->passphrase : scenario_->next;
         }
@@ -424,10 +433,34 @@ private:
         if (!contents) {
             return -1;
         }
+        if (recover_) {
+            recover_(state, recovery_of(found.epoch, *contents, opener, other));
+        }
         if (scenario_->kind == Kind::create) {
             expect_exists(state);
         }
         return phase_from(*contents, moved);
+    }
+
+    [[nodiscard]] Scenario recovery_of(
+        std::uint64_t epoch, const test::Contents& contents, std::string_view opener, std::string_view other) const
+    {
+        return Scenario{.name = scenario_->name + ", then the recovery unlock",
+            .kind = Kind::unlock,
+            .epoch = epoch,
+            .before = contents,
+            .after = contents,
+            .passphrase = opener,
+            .next = opener,
+            .refused = other,
+            .run =
+                [opener](const Entry& flows, const Arm& arm) {
+                    arm();
+                    [[maybe_unused]] const auto unlocked = flows.unlock(opener);
+                },
+            .crashes = scenario_->crashes,
+            .tears = scenario_->tears,
+            .settled = scenario_->settled};
     }
 
     [[nodiscard]] int phase_from(const test::Contents& contents, bool moved) const
@@ -523,6 +556,9 @@ private:
         auto contents = test::contents_of(*vault, record_types);
         vault->lock();
         expect_settled(epoch + 1);
+        if (scenario_->settled) {
+            scenario_->settled();
+        }
         return contents;
     }
 
@@ -573,6 +609,7 @@ private:
     Rig* rig_;
     Entry entry_;
     const Scenario* scenario_;
+    Recover recover_;
     test::Snapshot start_;
     std::vector<KeyName> armed_keys_;
     std::map<Fingerprint, int> outcomes_;
@@ -582,7 +619,15 @@ private:
 
 void enumerate(Rig& rig, const Entry& entry, const Scenario& scenario)
 {
-    Enumeration enumeration(rig, entry, scenario);
+    Recover recover;
+    if constexpr (crash_levels > 1) {
+        recover = [&rig, &entry](const test::Snapshot& state, const Scenario& recovery) {
+            rig.restore(state);
+            Enumeration nested(rig, entry, recovery, {});
+            nested.run();
+        };
+    }
+    Enumeration enumeration(rig, entry, scenario, std::move(recover));
     enumeration.run();
 }
 
@@ -791,6 +836,33 @@ TEST(VaultCrashRecords, FinishesAPendingCheckpointOrLeavesItToTheNextUnlock)
             arm();
             vault.lock();
         }));
+}
+
+TEST(VaultCrashRecords, GivesBackTheSpaceOrLeavesItToTheNextLockAtEveryCrash)
+{
+    Rig rig(HardwareMode::keystore);
+    const auto entry = flows_of(rig);
+    close_seeded(entry);
+    const auto path = rig.place().path();
+    const auto full = std::make_shared<std::size_t>(0);
+    const auto given_back = [path, full] {
+        EXPECT_LE(test::memory_vfs::content(path).value_or(Bytes{}).size() + (reclaim_floor * page_bytes), *full);
+    };
+    auto scenario = unlocked_then("lock with a vacuum", Kind::lock, seeded(), [path, full, given_back](Vault& vault, const Arm& arm) {
+        test::fill(vault, sessions, spacious_records, payload_bound);
+        Edits removals;
+        removals.reserve(spacious_records);
+        for (std::size_t index = 0; index < spacious_records; ++index) {
+            removals.push_back(Edit{.type = sessions, .id = bytes_of("filler-" + std::to_string(index)), .payload = std::nullopt});
+        }
+        must(vault.write(changes_of(removals)));
+        *full = test::memory_vfs::content(path).value_or(Bytes{}).size();
+        arm();
+        vault.lock();
+        given_back();
+    });
+    scenario.settled = given_back;
+    enumerate(rig, entry, scenario);
 }
 
 TEST(VaultCrashRecords, LocksAndWipesOrLeavesTheVaultWholeAtEveryCrash)

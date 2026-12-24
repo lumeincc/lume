@@ -85,9 +85,12 @@ enum class Sql : std::uint8_t {
     begin,
     commit,
     rollback,
+    freelist_count,
+    page_count,
+    incremental_vacuum,
 };
 
-constexpr std::size_t statement_count = 15;
+constexpr std::size_t statement_count = 18;
 constexpr std::size_t read_statements = 3;
 
 constexpr std::array<std::string_view, statement_count> statement_text{
@@ -106,6 +109,9 @@ constexpr std::array<std::string_view, statement_count> statement_text{
     "BEGIN IMMEDIATE",
     "COMMIT",
     "ROLLBACK",
+    "PRAGMA freelist_count",
+    "PRAGMA page_count",
+    "PRAGMA incremental_vacuum",
 };
 
 constexpr std::size_t index_of(Sql sql) noexcept
@@ -113,7 +119,7 @@ constexpr std::size_t index_of(Sql sql) noexcept
     return static_cast<std::size_t>(sql);
 }
 
-static_assert(index_of(Sql::rollback) + 1 == statement_count);
+static_assert(index_of(Sql::incremental_vacuum) + 1 == statement_count);
 static_assert(index_of(Sql::body) + 1 == read_statements);
 
 struct Option {
@@ -188,6 +194,8 @@ constexpr std::string_view wal = "wal";
 constexpr std::string_view page_size = "4096";
 constexpr std::string_view incremental = "2";
 constexpr std::string_view busy_wait = "2000";
+constexpr std::int64_t reclaim_floor = 256;
+constexpr std::int64_t reclaim_share = 4;
 
 struct CloseDatabase {
     void operator()(sqlite3* database) const noexcept
@@ -292,10 +300,13 @@ bool valid_row(const RowChange& row) noexcept
     return false;
 }
 
-int authorise(void* sealed, [[maybe_unused]] int action, [[maybe_unused]] const char* first,
-    [[maybe_unused]] const char* second, [[maybe_unused]] const char* database, [[maybe_unused]] const char* trigger) noexcept
+int authorise(void* sealed, int action, const char* first, const char* second, const char* database,
+    [[maybe_unused]] const char* trigger) noexcept
 {
-    return static_cast<const std::atomic<bool>*>(sealed)->load() ? SQLITE_DENY : SQLITE_OK;
+    if (!static_cast<const std::atomic<bool>*>(sealed)->load() || detail::recompiles_once_sealed(action, first, second, database)) {
+        return SQLITE_OK;
+    }
+    return SQLITE_DENY;
 }
 
 int prepare_into(sqlite3* database, std::string_view sql, unsigned int flags, Statement& statement)
@@ -945,6 +956,29 @@ struct Store::Connection {
         return {};
     }
 
+    [[nodiscard]] Result<bool> reclaim()
+    {
+        if (!holds_vault()) {
+            return std::unexpected(Error::invalid_parameters);
+        }
+        stop_reading();
+        const auto free_pages = count_of(Sql::freelist_count);
+        if (!free_pages) {
+            return std::unexpected(free_pages.error());
+        }
+        const auto pages = count_of(Sql::page_count);
+        if (!pages) {
+            return std::unexpected(pages.error());
+        }
+        if (!detail::worth_reclaiming(*free_pages, *pages)) {
+            return false;
+        }
+        if (const int code = vacuum(*pages); code != SQLITE_DONE) {
+            return std::unexpected(write_error_of(code));
+        }
+        return true;
+    }
+
     void seal() noexcept
     {
         sealed_.store(true);
@@ -1186,6 +1220,41 @@ private:
         return sqlite3_step(statement(sql));
     }
 
+    [[nodiscard]] int vacuum(std::int64_t pages) const
+    {
+        sqlite3_stmt* vacuuming = statement(Sql::incremental_vacuum);
+        if (vacuuming == nullptr) {
+            return SQLITE_MISUSE;
+        }
+        const Use use(vacuuming);
+        int code = sqlite3_step(vacuuming);
+        for (std::int64_t step = 0; code == SQLITE_ROW && step < pages; ++step) {
+            code = sqlite3_step(vacuuming);
+        }
+        return code;
+    }
+
+    [[nodiscard]] Result<std::int64_t> count_of(Sql sql) const
+    {
+        sqlite3_stmt* counted = statement(sql);
+        if (counted == nullptr) {
+            return std::unexpected(Error::library_failure);
+        }
+        const Use use(counted);
+        const int code = sqlite3_step(counted);
+        if (code != SQLITE_ROW) {
+            return std::unexpected(code == SQLITE_DONE ? Error::library_failure : error_of(code));
+        }
+        if (sqlite3_column_type(counted, 0) != SQLITE_INTEGER) {
+            return std::unexpected(Error::library_failure);
+        }
+        const sqlite3_int64 value = sqlite3_column_int64(counted, 0);
+        if (value < 0) {
+            return std::unexpected(Error::integrity);
+        }
+        return value;
+    }
+
     template <typename Writes>
     [[nodiscard]] CommitResult transact(Writes&& writes)
     {
@@ -1359,6 +1428,14 @@ Result<void> Store::checkpoint()
     return connection_->checkpoint();
 }
 
+Result<bool> Store::reclaim()
+{
+    if (!connection_) {
+        return std::unexpected(Error::invalid_parameters);
+    }
+    return connection_->reclaim();
+}
+
 void Store::seal_statements() noexcept
 {
     if (connection_) {
@@ -1367,6 +1444,20 @@ void Store::seal_statements() noexcept
 }
 
 namespace detail {
+
+bool worth_reclaiming(std::int64_t free_pages, std::int64_t page_count) noexcept
+{
+    return free_pages > std::max(reclaim_floor, page_count / reclaim_share);
+}
+
+bool recompiles_once_sealed(int action, const char* first, const char* second, const char* database) noexcept
+{
+    if (action != SQLITE_PRAGMA || first == nullptr || second != nullptr || database != nullptr) {
+        return false;
+    }
+    const std::string_view name(first);
+    return name == "page_count" || name == "incremental_vacuum";
+}
 
 std::vector<Setting> settings(const Store& store)
 {

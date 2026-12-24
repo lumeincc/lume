@@ -1039,9 +1039,14 @@ still keep older copies (§1, §10.7). A hardware key is deleted only after the
 commit of the header that no longer needs it is durable.
 
 The vault locks after 15 minutes without interaction, a timer the app keeps.
-Locking closes the database and wipes `VK`, the keys of §10.1 and every
-decrypted record and key. Unlocking again reads and checks everything from the
-file.
+Locking wipes `VK`, the keys of §10.1 and every decrypted record and key, runs
+a checkpoint that is still pending, and closes the database. The database uses
+4096-byte pages and `auto_vacuum=INCREMENTAL`: when more than 256 pages and
+more than a quarter of the file are free, locking also runs
+`incremental_vacuum` and a checkpoint before it closes, so the file shrinks
+after records are deleted. It skips the vacuum while a checkpoint is still
+pending, once the session has met an integrity error or an unknown outcome, and
+before a panic wipe. Unlocking again reads and checks everything from the file.
 
 Panic wipe needs no passphrase. It overwrites the header and the manifest with
 zeros, deletes every vault key the platform lists, then deletes the database
@@ -1062,13 +1067,17 @@ Its `application_id` is `0x4C554D56` and its `user_version` 1. The vault opens
 it with `SQLITE_OPEN_NOFOLLOW`, in defensive mode, with an untrusted schema;
 triggers, views, extension loading and attached databases are off, memory
 mapping is off, temporary storage is in memory, and no checkpoint runs when it
-closes. It refuses a database whose schema, application id or version is not
-exactly its own before it reads a row: a newer version as such, anything else
-as an integrity error. Every value read is checked for type and length. Until
-the header, the manifest and every root have verified, the vault commits
-nothing, runs no checkpoint and creates or deletes no key. Opening the file can
-still make SQLite roll back a journal left beside it, which writes only bytes
-that whoever left the journal could have written into the file directly.
+closes. Once the vault has compiled the statements it runs, an authorizer
+refuses to compile any other; the only exceptions are `PRAGMA page_count` and
+`PRAGMA incremental_vacuum` with no argument and no schema name, which SQLite
+compiles again on every run and which name no table. The vault refuses a
+database whose schema, application id or version is not exactly its own before
+it reads a row: a newer version as such, anything else as an integrity error.
+Every value read is checked for type and length. Until the header, the manifest
+and every root have verified, the vault commits nothing, runs no checkpoint and
+creates or deletes no key. Opening the file can still make SQLite roll back a
+journal left beside it, which writes only bytes that whoever left the journal
+could have written into the file directly.
 
 The file shows:
 
@@ -1078,12 +1087,13 @@ The file shows:
 - the epoch;
 - the number of records and each one's padding bucket;
 - which records change between two copies;
-- the largest size the file has reached.
+- the largest size the file has reached since a lock last gave free pages
+  back (§10.6).
 
 It shows no record type, id, counter, count per type or content.
 
-**Zeroing on flash.** `secure_delete` and truncating the log work at the
-file-system level only. On flash storage the drive may keep old blocks, beyond
+**Zeroing on flash.** `secure_delete` and truncating the log or the database
+work at the file-system level only. On flash storage the drive may keep old blocks, beyond
 any app's reach, until it erases them, so the zeroing is not what protects
 deleted and older content there. Encryption does: every record, address and
 manifest is sealed under keys derived from `VK`, and `VK` is stored only
