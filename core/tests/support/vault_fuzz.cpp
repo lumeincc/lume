@@ -86,14 +86,14 @@ void read_type(vault::Vault& opened, vault::RecordType type, Scanned& scanned)
 
 crypto::Bytes framed(crypto::ByteView database, crypto::ByteView log)
 {
-    crypto::Bytes input;
-    input.reserve(length_size + database.size() + log.size());
+    crypto::Bytes input(length_size + database.size() + log.size());
     const auto length = static_cast<std::uint32_t>(database.size());
+    auto next = input.begin();
     for (std::size_t index = 0; index < length_size; ++index) {
-        input.push_back(static_cast<std::uint8_t>(length >> (byte_bits * (length_size - 1 - index))));
+        *next++ = static_cast<std::uint8_t>(length >> (byte_bits * (length_size - 1 - index)));
     }
-    input.insert(input.end(), database.begin(), database.end());
-    input.insert(input.end(), log.begin(), log.end());
+    next = std::ranges::copy(database, next).out;
+    std::ranges::copy(log, next);
     return input;
 }
 
