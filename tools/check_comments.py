@@ -7,7 +7,6 @@ import subprocess
 import sys
 
 EXCLUDED = (
-    "legacy/",
     "brand/",
     "LICENSES/",
     "core/third_party/",
