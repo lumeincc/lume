@@ -40,12 +40,6 @@ SPDX-FileCopyrightText = "2026 LUME Inc."
 SPDX-License-Identifier = "AGPL-3.0-only"
 
 [[annotations]]
-path = "legacy/**"
-precedence = "closest"
-SPDX-FileCopyrightText = "2026 LUME Inc."
-SPDX-License-Identifier = "LicenseRef-LUME-Source-Available"
-
-[[annotations]]
 path = "site/fonts/inter-tight-*"
 precedence = "override"
 SPDX-FileCopyrightText = "2022 The Inter Project Authors (https://github.com/rsms/inter)"

@@ -13,7 +13,7 @@ ABSOLUTE = re.compile(r"^(?:[A-Za-z]:)?[\\/]")
 SOURCE_SUFFIXES = {
     ".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".h++", ".ipp", ".inl", ".ixx", ".tpp", ".cppm",
 }
-EXCLUDED = ("legacy/", "core/third_party/")
+EXCLUDED = ("core/third_party/",)
 INCLUDE_ROOTS = ("core/include", "core/src", "core/tests", "tools/lab")
 PUBLIC = "core/include/"
 STANDARD_HEADER = re.compile(r"^[a-z_]+$")
