@@ -16,6 +16,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -132,9 +133,10 @@ Seeds written()
         }
         seeds.emplace("changed", image_of(rig));
         const auto stored = test::stored(rig.place());
-        auto damaged = stored.rows.front().record;
+        const auto smallest = std::ranges::min_element(stored.rows, {}, [](const test::StoredRow& row) { return row.record.size(); });
+        auto damaged = smallest->record;
         damaged.back() ^= 1U;
-        test::replace_in_file(rig.place(), stored.rows.front().record, damaged);
+        test::replace_in_file(rig.place(), smallest->record, damaged);
         seeds.emplace(std::string(damaged_seed), image_of(rig));
     }
     {
